@@ -9,6 +9,7 @@
 #undef max
 #endif
 #include <cbuf.h>
+#include <esp_heap_caps.h>
 
 #include <memory>
 #include <vector>
@@ -78,8 +79,19 @@ private:
   // we won't be able to access it as contiguous array of bytes when reading from it,
   // so by gaining performance in one place, we'll lose it in another.
   std::vector<uint8_t> _cache;
-  // intermediate buffer to copy outbound data to, also it will keep pending data between _send calls
-  std::unique_ptr<std::array<uint8_t, ASYNC_RESPONCE_BUFF_SIZE> > _send_buffer;
+  // intermediate buffer to copy outbound data to, also it will keep pending data between _send calls.
+  //
+  // Deliberately not plain operator new: that path obeys
+  // CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL (4096 by default), so a buffer this
+  // size could never live anywhere but internal DRAM, where it competes with
+  // WiFi, BLE and TLS. Allocated through heap_caps_malloc instead, PSRAM first
+  // and the default heap as fallback so non-PSRAM boards are unaffected.
+  struct SendBufferDeleter {
+    void operator()(std::array<uint8_t, ASYNC_RESPONCE_BUFF_SIZE> *p) const {
+      heap_caps_free(p);
+    }
+  };
+  std::unique_ptr<std::array<uint8_t, ASYNC_RESPONCE_BUFF_SIZE>, SendBufferDeleter> _send_buffer;
   // buffer data size specifiers
   size_t _send_buffer_offset{0}, _send_buffer_len{0};
   size_t _readDataFromCacheOrContent(uint8_t *data, const size_t len);

@@ -436,9 +436,16 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
       }
 
       if (!_send_buffer) {
-        auto p = new (std::nothrow) std::array<uint8_t, ASYNC_RESPONCE_BUFF_SIZE>;
-        if (p) {
-          _send_buffer.reset(p);
+        using SendBuffer = std::array<uint8_t, ASYNC_RESPONCE_BUFF_SIZE>;
+        // PSRAM first so this does not draw on the internal heap the network
+        // stack itself allocates from; MALLOC_CAP_DEFAULT keeps boards without
+        // PSRAM working exactly as before.
+        void *mem = heap_caps_malloc(sizeof(SendBuffer), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!mem) {
+          mem = heap_caps_malloc(sizeof(SendBuffer), MALLOC_CAP_DEFAULT);
+        }
+        if (mem) {
+          _send_buffer.reset(new (mem) SendBuffer);
           _send_buffer_len = _send_buffer_offset = 0;
         } else {
           break;  // OOM
@@ -492,10 +499,12 @@ size_t AsyncAbstractResponse::write_send_buffs(AsyncWebServerRequest *request, s
     _in_flight += payloadlen;
     --_in_flight_credit;  // take a credit
 #endif
-    if (_send_buffer_len == 0) {
-      // buffer empty, we can release mem, otherwise need to keep it till next run (should not happen under normal conditions)
-      _send_buffer.reset();
-    }
+    // The buffer is deliberately NOT released when it drains. It used to be,
+    // which meant a large response allocated and freed the same block once per
+    // send round; that churn fragments the heap around exactly the allocation
+    // that has to succeed next round. Holding it for the life of the response
+    // costs one buffer per in-flight response and removes the cycle. It is
+    // freed with the response object.
     return payloadlen;
   }  // (_state == RESPONSE_CONTENT)
 
